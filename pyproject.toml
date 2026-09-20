@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stagex"
+version = "1.0.0"
+description = "Staged, verified migration/backup tool: discover -> plan -> copy -> verify -> report. Deterministic; hash-verified; refuses to proceed without its inputs on disk."
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+stagex = "stagex.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["stagex*"]

@@ -1,0 +1,203 @@
+"""stagex command line. Exit codes: 0 ok | 1 refusal/usage | 2 finished but with failures/holds | 3 unexpected."""
+import argparse
+import os
+import sys
+import traceback
+
+from . import manifest as M
+from . import discover as D
+from . import plan as P
+from . import copy as C
+from . import verify as V
+from . import report as R
+from .transport import make_transport
+
+EX_OK, EX_REFUSE, EX_HOLD, EX_BUG = 0, 1, 2, 3
+
+
+def _out(args):
+    os.makedirs(args.out, exist_ok=True)
+    return args.out
+
+
+def _maybe_skip(args, stage, host):
+    """Any stage may be skipped only with an explicit --skip-stage AND a real --reason."""
+    if not getattr(args, "skip_stage", False):
+        if getattr(args, "reason", None):
+            raise M.StageRefusal("REFUSING: --reason given without --skip-stage")
+        return None
+    m = M.skip_manifest(stage, host, getattr(args, "reason", None))
+    p = os.path.join(_out(args), f"skip_{stage}_{M.utc_stamp()}.json")
+    M.save(p, m)
+    print(f"[{stage}] SKIPPED by explicit decision. Recorded permanently in {p}\n  reason: {m['skip_reason']}")
+    return EX_OK
+
+
+def cmd_discover(a):
+    s = _maybe_skip(a, "discover", a.host)
+    if s is not None:
+        return s
+    t = make_transport(a.host)
+    if not t.run(["true"], timeout=30).ok:
+        raise M.StageRefusal(f"REFUSING: cannot run commands on host {a.host!r} (unreachable?)")
+    body = D.run(t, a.host, roots=a.root, exclude=a.exclude or [])
+    m = D.make_manifest(a.host, body)
+    p = os.path.join(_out(a), f"discover_{a.host.replace('/', '_')}_{M.utc_stamp()}.json")
+    M.save(p, m)
+    print(f"discover manifest: {p}")
+    if body["coverage_errors"]:
+        print("!! COVERAGE ERRORS - these categories could not be fully inventoried:")
+        for c in body["coverage_errors"]:
+            print(f"   - {c['category']}: {c['problem']}")
+        return EX_HOLD
+    return EX_OK
+
+
+def cmd_plan(a):
+    s = _maybe_skip(a, "plan", a.dest_host)
+    if s is not None:
+        return s
+    dm = M.require(a.source_manifest, "discover", purpose="plan classifies what discover found")
+    body = P.build(dm, a.source_manifest, a.dest_host, a.map, meta_dir=a.meta_dir, hash_timeout=a.hash_timeout)
+    stamp = M.utc_stamp()
+    out = _out(a)
+    txt = os.path.join(out, f"plan_{stamp}.txt")
+    with open(txt, "w") as f:
+        f.write(P.summary_text(M.make("plan", host=dm["host"], body=body)))
+    body["sidecars"] = [M.sidecar_ref(txt)]
+    m = M.make("plan", host=dm["host"], body=body, inputs=[M.ref(a.source_manifest, dm)])
+    p = os.path.join(out, f"plan_{stamp}.json")
+    M.save(p, m)
+    with open(txt) as f:
+        sys.stdout.write(f.read())
+    print(f"plan manifest: {p}\nplan summary:  {txt}")
+    c = body["counts"]
+    return EX_HOLD if (c["diverged"] or body["discover_coverage_errors"]) else EX_OK
+
+
+def cmd_approve(a):
+    m = C.approve(a.plan, copy_missing=a.copy_missing, diverged=a.diverged, decide=a.decide,
+                  accept_unproven=a.accept_unproven, by=a.by, note=a.note or "")
+    p = os.path.join(_out(a), f"approval_{M.utc_stamp()}.json")
+    M.save(p, m)
+    b = m["body"]
+    print(f"approval manifest: {p}\n  copy missing: {b['copy_missing']}\n  decisions: {len(b['decisions'])}")
+    if b["undecided_ids"]:
+        print(f"  UNDECIDED (will NOT be copied and will show in the report): {', '.join(b['undecided_ids'])}")
+    return EX_OK
+
+
+def cmd_copy(a):
+    s = _maybe_skip(a, "copy", "-")
+    if s is not None:
+        return s
+    if not a.approval:
+        raise M.StageRefusal("REFUSING: copy needs --approval <approval manifest>; nothing executes between plan and copy without a recorded human approval")
+    m = C.run(a.plan, a.approval, item_timeout=a.timeout, cutoff_minutes=a.cutoff, resume_path=a.resume)
+    p = os.path.join(_out(a), f"copy_{M.utc_stamp()}.json")
+    M.save(p, m)
+    c = m["body"]["counts"]
+    print(f"copy manifest: {p}\n  " + ", ".join(f"{k}={v}" for k, v in sorted(c.items())))
+    return EX_HOLD if (c.get("failed") or c.get("not_attempted")) else EX_OK
+
+
+def cmd_verify(a):
+    s = _maybe_skip(a, "verify", "-")
+    if s is not None:
+        return s
+    m = V.run(a.copy, _out(a), hash_timeout=a.hash_timeout)
+    p = os.path.join(_out(a), f"verify_{M.utc_stamp()}.json")
+    M.save(p, m)
+    b = m["body"]
+    print(f"verify manifest: {p}\nVERDICT: {b['verdict']}  (confirmed {b['confirmed_count']}, blocking {len(b['blocking'])}, open {len(b['open'])})")
+    for x in b["blocking"]:
+        print(f"  BLOCKING [{x['id']}] {x['src']}: {x['why']}")
+    for x in b["open"][:15]:
+        print(f"  open [{x['id']}] {x['tier']}: {x['src']}")
+    if len(b["open"]) > 15:
+        print(f"  ... and {len(b['open']) - 15} more (see the report)")
+    return EX_OK if b["verdict"] == "COMPLETE" else EX_HOLD
+
+
+def cmd_report(a):
+    loaded = R.collect(a.manifests)
+    text = R.build_text(loaded)
+    if a.narrator_cmd:
+        text += "\n---\n## Narrative (generated by an external command - NON-AUTHORITATIVE; the sections above are the record)\n\n"
+        text += R.narrate(text, a.narrator_cmd) + "\n"
+    out = _out(a)
+    stamp = M.utc_stamp()
+    tp = os.path.join(out, f"report_{stamp}.md")
+    with open(tp, "w") as f:
+        f.write(text)
+    m = M.make("report", host="-", body={"sidecars": [M.sidecar_ref(tp)], "manifests": [p for p, _ in loaded]},
+               inputs=[M.ref(p, mm) for p, mm in loaded])
+    M.save(os.path.join(out, f"report_{stamp}.json"), m)
+    sys.stdout.write(text)
+    print(f"report: {tp}")
+    v = [mm for _, mm in loaded if mm["stage"] == "verify" and not mm["skipped"]]
+    return EX_OK if v and sorted(v, key=lambda x: x["created_utc"])[-1]["body"]["verdict"] == "COMPLETE" else EX_HOLD
+
+
+def parser():
+    ap = argparse.ArgumentParser(prog="stagex", description="Staged, verified migration/backup tool: discover -> plan -> approve -> copy -> verify -> report")
+    ap.add_argument("--out", default="./stagex_out", help="directory for manifests (default ./stagex_out)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def skipopts(p):
+        p.add_argument("--skip-stage", action="store_true", help="skip this stage (recorded permanently; needs --reason)")
+        p.add_argument("--reason", help="why the stage is skipped (>= 8 chars); written into the final report")
+
+    p = sub.add_parser("discover", help="inventory a host (structure first, filesystem last)")
+    p.add_argument("host", help="'local' or an ssh alias")
+    p.add_argument("--root", action="append", help="filesystem root to inventory (repeatable; default: common roots that exist)")
+    p.add_argument("--exclude", action="append", help="find -path pattern to prune (repeatable; recorded in the manifest)")
+    skipopts(p); p.set_defaults(fn=cmd_discover)
+
+    p = sub.add_parser("plan", help="classify by hash: identical / diverged / missing / reproducible / manual")
+    p.add_argument("source_manifest"); p.add_argument("dest_host")
+    p.add_argument("--map", action="append", default=[], help="SRC_ROOT=DEST_ROOT (repeatable, required)")
+    p.add_argument("--meta-dir", help="where captures/bundles go on the destination (default <first dest root>/_stagex_meta)")
+    p.add_argument("--hash-timeout", type=int, default=3600)
+    skipopts(p); p.set_defaults(fn=cmd_plan)
+
+    p = sub.add_parser("approve", help="record the human decision that copy requires")
+    p.add_argument("plan")
+    p.add_argument("--copy-missing", action="store_true", help="approve copying every 'missing' item")
+    p.add_argument("--diverged", choices=["side-by-side", "skip"], help="decision for ALL diverged items")
+    p.add_argument("--decide", action="append", help="ID=ACTION per item (diverged: side-by-side|skip; unproven reproducible: accept-skip)")
+    p.add_argument("--accept-unproven", action="store_true", help="accept skipping reproducible items that have no regeneration recipe")
+    p.add_argument("--by"); p.add_argument("--note")
+    p.set_defaults(fn=cmd_approve)
+
+    p = sub.add_parser("copy", help="transfer with 3-way hash verification")
+    p.add_argument("plan"); p.add_argument("--approval")
+    p.add_argument("--timeout", type=int, default=C.DEFAULT_ITEM_TIMEOUT, help="seconds per item (default 1200)")
+    p.add_argument("--cutoff", type=int, help="overall minutes; past it, stop unless a person confirms on a TTY")
+    p.add_argument("--resume", help="a previous copy manifest of this plan; its verified items are not redone")
+    skipopts(p); p.set_defaults(fn=cmd_copy)
+
+    p = sub.add_parser("verify", help="re-discover + re-plan and diff against the plan")
+    p.add_argument("copy"); p.add_argument("--hash-timeout", type=int, default=3600)
+    skipopts(p); p.set_defaults(fn=cmd_verify)
+
+    p = sub.add_parser("report", help="human-readable summary of all manifests")
+    p.add_argument("manifests", nargs="+")
+    p.add_argument("--narrator-cmd", help="optional command that receives the report on stdin; output is appended, marked non-authoritative")
+    p.set_defaults(fn=cmd_report)
+    return ap
+
+
+def main(argv=None):
+    a = parser().parse_args(argv)
+    try:
+        return a.fn(a)
+    except (M.StageRefusal, M.ManifestError) as e:
+        print(str(e), file=sys.stderr)
+        return EX_REFUSE
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return EX_BUG
+    except Exception:
+        traceback.print_exc()
+        return EX_BUG
