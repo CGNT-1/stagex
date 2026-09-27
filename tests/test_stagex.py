@@ -123,6 +123,9 @@ class TestDiscover(Fixture):
 
     def test_unavailable_is_coverage_error_not_empty(self):
         class Broken(LocalTransport):
+            def which(self, cmd):  # CI images may not ship iproute2; pretend ss exists so run() is reached
+                return "/usr/bin/ss" if cmd == "ss" else super().which(cmd)
+
             def run(self, argv, **kw):
                 if argv[:2] == ["ss", "-H"]:
                     from stagex.transport import Result
@@ -296,7 +299,8 @@ class TestCopy(Fixture):
         for i in range(3):
             w(f"{self.S}/f{i}.txt", "x")
         p, _ = self.plan(); a = self.approve(p, copy_missing=True)
-        cp, cm = self.copy(p, a, cutoff_minutes=1e-9)
+        with mock.patch.object(C.sys, "stdin", None):  # no tty, regardless of how the suite is launched
+            cp, cm = self.copy(p, a, cutoff_minutes=1e-9)
         self.assertIsNotNone(cm["body"]["aborted"])
         self.assertGreater(cm["body"]["counts"].get("not_attempted", 0), 0)
 
