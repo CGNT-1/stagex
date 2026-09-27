@@ -1,0 +1,18 @@
+# DRAFT, not installed. Modeled on ~/Aether/.circleci/config.yml, minus its unused deploy job.
+# stagex has no dependencies (pyproject: dependencies = []) and uses stdlib unittest,
+# so nothing is installed. The suite takes about 67 s locally.
+version: 2.1
+jobs:
+  test:
+    docker:
+      - image: cimg/python:3.12
+    resource_class: small   # cheapest Docker class; the suite is single-threaded stdlib
+    steps:
+      - checkout
+      - run:
+          name: Run tests
+          command: python -m unittest discover -s tests -v
+workflows:
+  build-and-test:
+    jobs:
+      - test
