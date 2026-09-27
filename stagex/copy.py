@@ -251,7 +251,10 @@ def run(plan_path, approval_path, item_timeout=DEFAULT_ITEM_TIMEOUT, cutoff_minu
             log(f"[copy] CUTOFF of {cutoff_minutes} min reached after {n-1} item(s).")
             go = False
             if sys.stdin is not None and sys.stdin.isatty():
-                go = confirm("Continue past the cutoff? type 'yes' to continue: ").strip().lower() == "yes"
+                try:
+                    go = confirm("Continue past the cutoff? type 'yes' to continue: ").strip().lower() == "yes"
+                except EOFError:  # a tty with nothing behind it (e.g. CI pseudo-tty): no answer means abort
+                    go = False
             if not go:
                 aborted = f"stopped at the {cutoff_minutes}-minute cutoff without confirmation"
                 res.update(status="not_attempted", detail=aborted); results.append(res); continue
