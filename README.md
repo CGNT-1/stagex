@@ -4,6 +4,8 @@ Staged, verified migration/backup tool. A checklist-enforcing script, not a mode
 unless its required input exists on disk, unchanged, and no success is ever asserted except by an output file.
 Python 3.9+, standard library only. Needs GNU coreutils/findutils on the hosts (and `git` for repo items).
 
+License: MIT — see LICENSE.
+
     discover -> plan -> approve -> copy -> verify -> report
 
     python3 -m stagex --out RUN/ discover HOST --root /path [--root ...]      # HOST = local | ssh alias
@@ -41,6 +43,9 @@ Containers, docker volumes, systemd units, listening services, database servers 
 inventoried but not moved. Git repos move as verified bundles (committed history; ref names+hashes checked before and after)
 into `<meta-dir>/git/`; working-tree files move as ordinary files; restore with `git clone BUNDLE DIR`. Cron text is captured
 as reference files, never installed. No ML, no autonomous plan->copy, no overwrite mode.
+
+## CI status
+The `.circleci/config.yml` in this repo is a DRAFT and CI has NOT been verified as operational.
 
 ## Tests
     python3 -m unittest discover -s tests -v      # ~80s; traps: same-size-different-content, source changes mid-copy,
