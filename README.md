@@ -45,7 +45,7 @@ into `<meta-dir>/git/`; working-tree files move as ordinary files; restore with 
 as reference files, never installed. No ML, no autonomous plan->copy, no overwrite mode.
 
 ## CI status
-The `.circleci/config.yml` in this repo is a DRAFT and CI has NOT been verified as operational.
+CI runs on CircleCI (`.circleci/config.yml`): the test suite runs on every push and is currently passing. Latest builds: https://app.circleci.com/pipelines/github/CGNT-1/stagex
 
 ## Tests
     python3 -m unittest discover -s tests -v      # ~80s; traps: same-size-different-content, source changes mid-copy,
