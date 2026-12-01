@@ -1,4 +1,4 @@
-# DRAFT, not installed. Modeled on ~/Aether/.circleci/config.yml, minus its unused deploy job.
+# Live on CircleCI. Modeled on ~/Aether/.circleci/config.yml, minus its unused deploy job.
 # stagex has no dependencies (pyproject: dependencies = []) and uses stdlib unittest,
 # so nothing is installed. The suite takes about 67 s locally.
 version: 2.1
